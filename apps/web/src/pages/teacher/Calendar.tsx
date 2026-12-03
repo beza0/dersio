@@ -14,7 +14,38 @@ import { LessonForm } from './LessonForm';
 type View = 'day' | 'week' | 'month';
 const START_HOUR = 7;
 const END_HOUR = 23;
+/** Dersi olan saat satırı yüksekliği. */
 const HOUR_PX = 48;
+/** Haftada hiç dersi olmayan saat satırı: ince tutulur, az dersli haftada sayfa kaydırmaya gerek kalmaz. */
+const EMPTY_HOUR_PX = 18;
+
+/**
+ * Haftalık ızgaranın satır düzeni: hangi saatlerin gösterileceği ve her saatin yüksekliği.
+ * Ders olan saatler tam boy, boş saatler ince; aralık 07–23 dışındaki derslere göre genişler.
+ */
+function weekRows(lessons: CalLesson[], zone: string) {
+  let start = START_HOUR;
+  let end = END_HOUR;
+  const spans = lessons.map((l) => {
+    const s = DateTime.fromISO(l.startsAt).setZone(zone);
+    const e = DateTime.fromISO(l.endsAt).setZone(zone);
+    const a = s.hour + s.minute / 60;
+    // Gece yarısını aşan ders günün sonuna kadar çizilir.
+    const b = e.hasSame(s, 'day') ? e.hour + e.minute / 60 : 24;
+    start = Math.min(start, Math.floor(a));
+    end = Math.max(end, Math.ceil(b));
+    return [a, b] as const;
+  });
+  const hours = Array.from({ length: end - start }, (_, i) => start + i);
+  const heights = hours.map((h) => (spans.some(([a, b]) => a < h + 1 && b > h) ? HOUR_PX : EMPTY_HOUR_PX));
+  const tops = heights.map((_, i) => heights.slice(0, i).reduce((x, y) => x + y, 0));
+  /** Saat değerini (ör. 14.5) piksel konumuna çevirir. */
+  const y = (t: number) => {
+    const i = Math.min(Math.max(Math.floor(t) - start, 0), hours.length - 1);
+    return tops[i]! + (t - hours[i]!) * heights[i]!;
+  };
+  return { hours, heights, y };
+}
 
 export interface CalLesson {
   id: string;
@@ -67,6 +98,7 @@ export function CalendarView({
   }, [q.data, zone]);
 
   const today = DateTime.now().setZone(zone).toISODate();
+  const rows = useMemo(() => weekRows(q.data ?? [], zone), [q.data, zone]);
 
   return (
     <>
@@ -116,20 +148,24 @@ export function CalendarView({
               </div>
             ))}
             <div>
-              {Array.from({ length: END_HOUR - START_HOUR }, (_, h) => (
-                <div key={h} className="hour-label">{String(START_HOUR + h).padStart(2, '0')}:00</div>
+              {rows.hours.map((h, i) => (
+                <div key={h} className={`hour-label ${rows.heights[i] === HOUR_PX ? '' : 'empty'}`} style={{ height: rows.heights[i] }}>
+                  {String(h).padStart(2, '0')}:00
+                </div>
               ))}
             </div>
             {Array.from({ length: 7 }, (_, i) => from.plus({ days: i })).map((d) => (
               <div key={d.toISODate()} className="week-col">
-                {Array.from({ length: END_HOUR - START_HOUR }, (_, h) => (
-                  <div key={h} className="hour-cell" />
+                {rows.hours.map((h, i) => (
+                  <div key={h} className="hour-cell" style={{ height: rows.heights[i] }} />
                 ))}
                 {(byDay.get(d.toISODate()!) ?? []).map((l) => {
                   const s = DateTime.fromISO(l.startsAt).setZone(zone);
                   const e = DateTime.fromISO(l.endsAt).setZone(zone);
-                  const top = Math.max(0, (s.hour + s.minute / 60 - START_HOUR) * HOUR_PX);
-                  const height = Math.max(22, e.diff(s, 'minutes').minutes * (HOUR_PX / 60) - 2);
+                  const a = s.hour + s.minute / 60;
+                  const b = e.hasSame(s, 'day') ? e.hour + e.minute / 60 : 24;
+                  const top = rows.y(a);
+                  const height = Math.max(22, rows.y(b) - top - 2);
                   return (
                     <button key={l.id} className={`event ${l.status}`} style={{ top, height, textAlign: 'left', border: 0 }} onClick={() => onOpen(l.id)} title={`${l.label} ${s.toFormat('HH:mm')}`}>
                       <strong>{s.toFormat('HH:mm')}</strong> {l.label}
